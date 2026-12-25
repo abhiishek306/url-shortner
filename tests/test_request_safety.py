@@ -117,10 +117,11 @@ async def test_forwarded_for_diagnostics_log_a_bounded_header(
     async def continue_request(_: Request) -> Response:
         return Response("ok")
 
-    with caplog.at_level("INFO"):
+    with caplog.at_level("WARNING"):
         await RateLimitMiddleware(app).dispatch(request, continue_request)
 
     assert "x-forwarded-for='forged, 203.0.113.9'" in caplog.text
+    assert caplog.records[-1].levelname == "WARNING"
 
 
 def test_url_expiration_requires_timezone() -> None:

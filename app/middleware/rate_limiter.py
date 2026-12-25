@@ -20,7 +20,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         if settings.log_forwarded_for_header:
             forwarded_for = request.headers.get("x-forwarded-for")
-            logger.info(
+            logger.warning(
                 "Forwarded IP diagnostic path=%s x-forwarded-for=%r",
                 request.url.path,
                 forwarded_for[:256] if forwarded_for else None,
