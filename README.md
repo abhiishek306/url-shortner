@@ -180,6 +180,6 @@ http://localhost:8000
 ## Notes
 - Guest identities are anonymous and not recoverable across browsers; use a proper identity provider for production accounts.
 - `.env` is ignored and must stay local. Removing a committed `.env` does not erase it from Git history; rotate any real credentials that were ever stored there.
-- Analytics writes are consumed from a Redis stream by a dedicated worker process and then broadcast over Pub/Sub.
-- API and analytics worker use the same Docker image but run as separate services for independent scaling.
+- Analytics writes are consumed from a Redis stream and broadcast over Pub/Sub. In Docker Compose, a dedicated worker handles this; for a single web service, set `RUN_ANALYTICS_WORKER=true` to run a managed consumer in each API process instead.
+- Docker Compose runs the API and analytics worker from the same image as separate services for independent scaling.
 - Migrator runs `alembic upgrade head` and API/worker start only after migrations complete successfully.

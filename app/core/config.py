@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = 60
     forwarded_for_ip_position: Literal["first", "last"] = "last"
     log_forwarded_for_header: bool = False
+    run_analytics_worker: bool = False
     redis_pubsub_prefix: str = "analytics:user:"
     redis_click_stream: str = "analytics:clicks"
     redis_click_group: str = "analytics-workers"

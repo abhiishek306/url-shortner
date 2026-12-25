@@ -1,17 +1,39 @@
+import asyncio
+import logging
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
+from redis.asyncio import Redis
 
 from app.api.routes import api_router, public_router
 from app.core.config import get_settings
 from app.db.session import engine
 from app.middleware.rate_limiter import RateLimitMiddleware
+from app.services.analytics_service import run_analytics_worker
 from app.services.rate_limiter import SlidingWindowRateLimiter
 from app.services.redis_client import create_redis_client
 from app.ws.analytics_ws import router as analytics_ws_router
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
+
+
+async def _run_managed_analytics_worker(
+    redis_client: Redis,
+    consumer_name: str,
+) -> None:
+    while True:
+        try:
+            await run_analytics_worker(redis_client, consumer_name)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("In-process analytics worker failed; retrying in 5 seconds")
+        else:
+            logger.warning("In-process analytics worker exited; restarting in 5 seconds")
+        await asyncio.sleep(5)
 
 
 @asynccontextmanager
@@ -36,10 +58,26 @@ async def lifespan(application: FastAPI):
         key_prefix="rl",
     )
 
-    yield
+    worker_task = None
+    if settings.run_analytics_worker:
+        consumer_name = f"api-{uuid.uuid4().hex[:8]}"
+        logger.info("Starting in-process analytics worker %s", consumer_name)
+        worker_task = asyncio.create_task(
+            _run_managed_analytics_worker(application.state.redis, consumer_name),
+            name=f"analytics-worker-{consumer_name}",
+        )
 
-    await application.state.redis.aclose()
-    await engine.dispose()
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
+        await application.state.redis.aclose()
+        await engine.dispose()
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
