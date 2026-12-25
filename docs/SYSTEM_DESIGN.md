@@ -16,10 +16,10 @@
 - Uvicorn/Gunicorn+Uvicorn workers (concurrency runtime)
 
 ### 1.2 Request Flow
-1. Client calls `POST /api/v1/urls` with `x-user-id` and original URL.
+1. Client obtains a bearer token for a server-assigned guest identity, then calls `POST /api/v1/urls` with the original URL.
 2. FastAPI inserts row in PostgreSQL, gets numeric ID, encodes Base62 short ID.
 3. Service caches `{url_id, user_id, original_url}` in Redis.
-4. Client obtains JWT access token and opens `GET /ws/analytics/{user_id}?token=...`.
+4. Client opens `GET /ws/analytics/{user_id}?token=...` using the guest identity and token returned by the server.
 5. Browser/user clicks short URL `GET /{short_id}`.
 6. Redirect handler does cache-first lookup.
 7. Handler returns 302 immediately.
@@ -112,7 +112,8 @@ Limiter wrapper and middleware:
 - `app/middleware/rate_limiter.py`
 
 Configured default: `20 requests / 60 seconds / IP`.
-Nginx replaces client-supplied `X-Forwarded-For` with `$remote_addr`; the application uses the final forwarded value. If Redis is unavailable, the HTTP rate limiter logs the outage and fails open.
+Nginx replaces client-supplied `X-Forwarded-For` with `$remote_addr`. The application defaults to the final forwarded value; `FORWARDED_FOR_IP_POSITION` selects the first or final value for other deployments. If Redis is unavailable, the HTTP rate limiter logs the outage and fails open.
+Render's forwarded-header chain must be checked in the deployment logs before choosing `FORWARDED_FOR_IP_POSITION`; bounded diagnostics are opt-in through `LOG_FORWARDED_FOR_HEADER`.
 
 ### 2.C Asynchronous WebSockets & Pub/Sub Pipeline
 
@@ -198,14 +199,15 @@ Hardening recommendations:
 - Add dead letter/retry policy for failed analytics publish/write.
 
 ## 5. API Summary
-- `POST /api/v1/auth/token` -> issue bearer token (bootstrap demo endpoint).
+- `POST /api/v1/auth/guest` -> create a new guest user with a server-assigned ID and issue a bearer token.
 - `POST /api/v1/urls` (auth via bearer JWT) -> create short link.
 - `GET /{short_id}` -> cached redirect + async analytics dispatch.
 - `GET /health` -> liveness check.
 - `WS /ws/analytics/{user_id}?token=...` -> real-time click events for authenticated user links.
 
 ## 6. Security Notes
-- The demo token endpoint ignores passwords, accepts a numeric user ID, and is disabled unless `ENVIRONMENT=development`; replace it with real authentication before deployment.
+- Guest identities are anonymous and suitable only for a demo; use real authentication for production accounts.
+- Production startup requires `ENVIRONMENT=production` deployments to configure a non-placeholder `JWT_SECRET_KEY` at least 32 characters long.
 - Validate and normalize destination URLs.
 - Add domain allow/deny lists to prevent malicious redirect abuse.
 - Apply TLS in transit for API, PostgreSQL, and Redis.

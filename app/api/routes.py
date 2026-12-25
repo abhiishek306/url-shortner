@@ -1,8 +1,8 @@
 import logging
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from fastapi.security import OAuth2PasswordRequestForm
 from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,11 +77,18 @@ async def create_url(
         original_url=url.original_url,
         expires_at=url.expires_at,
     )
-    await request.app.state.redis.setex(
-        f"url:{url.short_id}",
-        settings.cache_ttl_seconds,
-        cache_payload.model_dump_json(),
-    )
+    try:
+        await request.app.state.redis.setex(
+            f"url:{url.short_id}",
+            settings.cache_ttl_seconds,
+            cache_payload.model_dump_json(),
+        )
+    except RedisError:
+        logger.warning(
+            "Redis cache write failed for new URL %s; PostgreSQL remains authoritative",
+            url.short_id,
+            exc_info=True,
+        )
 
     return ShortURLResponse(
         id=url.id,
@@ -94,27 +101,20 @@ async def create_url(
     )
 
 
-@api_router.post(
-    "/auth/token",
-    description="Development-only demo stub. The password is ignored; use a real identity provider in production.",
-)
-async def issue_token(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
-    if settings.environment.lower() != "development":
-        raise HTTPException(status_code=404, detail="Demo authentication is disabled")
+@api_router.post("/auth/guest", description="Create a new guest identity for this browser.")
+async def issue_guest_token(db: AsyncSession = Depends(get_db)):
+    guest_user = User(email=f"guest-{uuid4().hex}@example.invalid")
+    db.add(guest_user)
+    await db.flush()
+    await db.commit()
 
-    # This bootstrap stub intentionally does not authenticate the supplied password.
-    try:
-        user_id = int(form_data.username)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="username must be a numeric user ID") from exc
-
-    existing_user = await db.get(User, user_id)
-    if existing_user is None:
-        db.add(User(id=user_id, email=f"user{user_id}@example.invalid"))
-        await db.commit()
-
-    token = create_access_token(subject=user_id)
-    return {"access_token": token, "token_type": "bearer"}
+    token = create_access_token(subject=guest_user.id)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user_id": guest_user.id,
+        "expires_in": settings.jwt_expire_minutes * 60,
+    }
 
 
 @public_router.get("/{short_id}", status_code=302)

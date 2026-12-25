@@ -1,11 +1,12 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     app_name: str = "Async URL Shortener"
-    environment: str = "development"
+    environment: str = "production"
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/url_shortener"
     redis_url: str = "redis://localhost:6379/0"
     short_domain: str = "http://localhost:8000"
@@ -17,6 +18,8 @@ class Settings(BaseSettings):
     db_max_overflow: int = 5
     rate_limit_requests: int = 20
     rate_limit_window_seconds: int = 60
+    forwarded_for_ip_position: Literal["first", "last"] = "last"
+    log_forwarded_for_header: bool = False
     redis_pubsub_prefix: str = "analytics:user:"
     redis_click_stream: str = "analytics:clicks"
     redis_click_group: str = "analytics-workers"

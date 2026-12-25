@@ -70,13 +70,11 @@ Optional PowerShell helper (does preflight checks + startup):
 ```
 
 ## Example Usage
-Development-only demo: issue a bearer token for user `1`:
+Create a new server-assigned guest identity:
 ```bash
-curl -X POST "http://localhost:8000/api/v1/auth/token" \
-  -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "username=1&password=dummy"
+curl -X POST "http://localhost:8000/api/v1/auth/guest"
 ```
-This demo endpoint ignores the password and allows selecting a numeric user ID. It is disabled unless `ENVIRONMENT=development`; do not enable it in a public deployment. Configure `ENVIRONMENT=production` and use a real identity provider for production authentication.
+The response contains an access token and the assigned `user_id`. The dashboard stores this guest session in browser local storage until its token expires.
 
 Create short URL:
 ```bash
@@ -88,7 +86,7 @@ curl -X POST "http://localhost:8000/api/v1/urls" \
 
 Open WebSocket stream:
 ```bash
-ws://localhost:8000/ws/analytics/1?token=<access_token>
+ws://localhost:8000/ws/analytics/<user_id>?token=<access_token>
 ```
 
 Visit returned short URL:
@@ -106,6 +104,9 @@ Default limit is `20 requests/minute/IP`, configurable via:
 - Short IDs encode the database-generated URL ID and are protected by a PostgreSQL unique index. A unique temporary value is used only while the insert allocates its sequence ID.
 - The analytics worker reclaims idle pending Stream entries with `XAUTOCLAIM`, writes each Stream ID at most once to PostgreSQL, and acknowledges only after processing. Failed entries are retried up to `REDIS_CLICK_MAX_ATTEMPTS`, then written to `analytics:clicks:dead`. The click stream is approximately trimmed to `REDIS_CLICK_STREAM_MAXLEN` entries.
 - Rate limiting fails open with a warning when Redis is unavailable. Nginx overwrites incoming `X-Forwarded-For` with the connecting client address before forwarding requests.
+- Set `ENVIRONMENT=production` and a randomly generated `JWT_SECRET_KEY` of at least 32 characters in Render. Production startup rejects the placeholder or a short JWT secret.
+- Generate a secret locally with `python -c "import secrets; print(secrets.token_urlsafe(32))"` and set it in Render's environment settings; do not put it in the repository.
+- To inspect Render's forwarded-IP chain, temporarily set `LOG_FORWARDED_FOR_HEADER=true` and review the bounded `X-Forwarded-For` value in logs; disable diagnostics after checking. Set `FORWARDED_FOR_IP_POSITION` to `first` or `last` only after verifying the live chain. Nginx in the Docker stack overwrites the incoming header with one client address, so either position works there.
 - The API is stateless and runs behind Nginx. Use `docker compose up -d --scale api=N` for more replicas. Tune `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` with the PostgreSQL connection limit in mind; they apply per API worker process.
 
 ## Automated Reliability Tests
@@ -136,8 +137,8 @@ For an unrestricted run, configure `RATE_LIMIT_REQUESTS` above the combined meas
 
 ## API Endpoint Reference
 ### Authentication
-- `POST /api/v1/auth/token`  
-  Issues a bearer token for a demo user.
+- `POST /api/v1/auth/guest`
+  Creates a new guest user with a server-assigned ID and returns a bearer token.
 
 ### URL Management
 - `POST /api/v1/urls`  
@@ -171,10 +172,11 @@ http://localhost:8000
 - scale API workers independently from analytics workers
 - configure environment variables for your real domain, secret keys, and rate limits
 - add HTTPS, auth hardening, and log/metric collection before exposing the service publicly
-- use a proper identity provider instead of the demo token endpoint for production authentication
+- use a proper identity provider instead of guest identities for production authentication
 
 ## Notes
-- `POST /api/v1/auth/token` is a development-only demo stub: its password is ignored, and it allows choosing a numeric user ID. It is disabled outside `ENVIRONMENT=development`; use an identity provider for production.
+- Guest identities are anonymous and not recoverable across browsers; use a proper identity provider for production accounts.
+- `.env` is ignored and must stay local. Removing a committed `.env` does not erase it from Git history; rotate any real credentials that were ever stored there.
 - Analytics writes are consumed from a Redis stream by a dedicated worker process and then broadcast over Pub/Sub.
 - API and analytics worker use the same Docker image but run as separate services for independent scaling.
 - Migrator runs `alembic upgrade head` and API/worker start only after migrations complete successfully.

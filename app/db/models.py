@@ -15,7 +15,7 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    urls: Mapped[list["URL"]] = relationship(back_populates="user", lazy="selectin")
+    urls: Mapped[list["URL"]] = relationship(back_populates="user", lazy="raise")
 
 
 class URL(Base):

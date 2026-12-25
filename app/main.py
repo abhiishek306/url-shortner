@@ -16,6 +16,18 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
+    if (
+        settings.environment.lower() in {"prod", "production"}
+        and (
+            settings.jwt_secret_key == "change-me-in-production"
+            or len(settings.jwt_secret_key) < 32
+        )
+    ):
+        raise RuntimeError(
+            "Production requires a JWT_SECRET_KEY of at least 32 characters; "
+            "configure a strong secret in the deployment environment."
+        )
+
     application.state.redis = create_redis_client()
     application.state.rate_limiter = SlidingWindowRateLimiter(
         redis_client=application.state.redis,
@@ -348,7 +360,10 @@ async def index_page() -> HTMLResponse:
                 const uniqueVisitorsEl = document.getElementById('uniqueVisitors');
 
                 let currentToken = null;
+                let currentUserId = null;
+                let currentTokenExpiresAt = 0;
                 let analyticsSocket = null;
+                let analyticsSocketGeneration = 0;
                 let totalClicks = 0;
                 let uniqueVisitors = new Set();
                 let latestShortUrl = '';
@@ -456,11 +471,13 @@ async def index_page() -> HTMLResponse:
 
                 function connectAnalyticsSocket(token) {
                     if (analyticsSocket) {
+                        analyticsSocket.onclose = null;
                         analyticsSocket.close();
                     }
+                    const generation = ++analyticsSocketGeneration;
 
                     const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-                    const wsUrl = `${wsScheme}://${window.location.host}/ws/analytics/1?token=${token}`;
+                    const wsUrl = `${wsScheme}://${window.location.host}/ws/analytics/${currentUserId}?token=${encodeURIComponent(token)}`;
                     analyticsSocket = new WebSocket(wsUrl);
 
                     analyticsSocket.onopen = () => {
@@ -473,19 +490,48 @@ async def index_page() -> HTMLResponse:
                     };
 
                     analyticsSocket.onclose = () => {
-                        if (currentToken) {
-                            setTimeout(() => connectAnalyticsSocket(currentToken), 1000);
+                        if (generation === analyticsSocketGeneration && currentToken) {
+                            setTimeout(async () => {
+                                if (generation !== analyticsSocketGeneration) {
+                                    return;
+                                }
+                                try {
+                                    connectAnalyticsSocket(await getToken());
+                                } catch (error) {
+                                    statusEl.textContent = error.message || 'Could not reconnect analytics.';
+                                }
+                            }, 1000);
                         }
                     };
                 }
 
                 async function getToken() {
-                    const body = new URLSearchParams({ username: '1', password: 'dummy' });
-                    const response = await fetch('/api/v1/auth/token', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                        body: body.toString(),
-                    });
+                    if (currentToken && Date.now() < currentTokenExpiresAt - 60000) {
+                        return currentToken;
+                    }
+
+                    const sessionKey = 'url-shortener-guest-session';
+                    try {
+                        const cachedSession = JSON.parse(localStorage.getItem(sessionKey) || 'null');
+                        if (
+                            cachedSession
+                            && typeof cachedSession.access_token === 'string'
+                            && Number.isSafeInteger(cachedSession.user_id)
+                            && Number.isFinite(cachedSession.expires_at)
+                            && Date.now() < cachedSession.expires_at - 60000
+                        ) {
+                            currentToken = cachedSession.access_token;
+                            currentUserId = cachedSession.user_id;
+                            currentTokenExpiresAt = cachedSession.expires_at;
+                            return currentToken;
+                        }
+                    } catch {
+                        currentToken = null;
+                        currentUserId = null;
+                        currentTokenExpiresAt = 0;
+                    }
+
+                    const response = await fetch('/api/v1/auth/guest', { method: 'POST' });
                     if (!response.ok) {
                         let details = '';
                         try {
@@ -493,10 +539,29 @@ async def index_page() -> HTMLResponse:
                         } catch {
                             details = '';
                         }
-                        throw new Error(details || `Could not get demo token (HTTP ${response.status})`);
+                        throw new Error(details || `Could not get guest token (HTTP ${response.status})`);
                     }
                     const data = await response.json();
+                    if (
+                        !Number.isSafeInteger(data.user_id)
+                        || typeof data.access_token !== 'string'
+                        || !Number.isFinite(data.expires_in)
+                        || data.expires_in <= 0
+                    ) {
+                        throw new Error('Guest authentication returned an invalid session.');
+                    }
                     currentToken = data.access_token;
+                    currentUserId = data.user_id;
+                    currentTokenExpiresAt = Date.now() + data.expires_in * 1000;
+                    try {
+                        localStorage.setItem(sessionKey, JSON.stringify({
+                            access_token: currentToken,
+                            user_id: currentUserId,
+                            expires_at: currentTokenExpiresAt,
+                        }));
+                    } catch {
+                        statusEl.textContent = 'Guest session will not persist after this page closes.';
+                    }
                     return currentToken;
                 }
 
