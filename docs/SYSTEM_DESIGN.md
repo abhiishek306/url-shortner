@@ -65,7 +65,7 @@ Redirect behavior:
 3. On miss, query PostgreSQL by indexed `short_id`, rehydrate cache, redirect.
 4. Trigger async analytics task.
 
-On a miss, the request acquires `url-lock:{short_id}` using Redis `SET NX EX`, then checks the cache again before accessing PostgreSQL. Other requests poll for the populated cache or acquire the lock after its owner exits; the owner renews its lease during a slow database lookup. Lock release compares the random ownership token, so a process cannot release a lock that has expired and been acquired by another process. Expired cache payloads are rejected as well as expired database rows.
+On a miss, the request acquires `url-lock:{short_id}` using Redis `SET NX EX`, then checks the cache again before accessing PostgreSQL. Other requests poll for the populated cache or acquire the lock after its owner exits; the owner renews its lease during a slow database lookup. Lock release compares the random ownership token, so a process cannot release a lock that has expired and been acquired by another process. Unknown IDs are negatively cached briefly. Deleted URLs receive a tombstone for the normal cache TTL, and cache fills use `SET NX` so a stale in-flight lookup cannot replace that tombstone. Expired cache payloads are rejected as well as expired database rows.
 
 Implementation: `app/api/routes.py` (`redirect_short_url`).
 
@@ -112,12 +112,13 @@ Limiter wrapper and middleware:
 - `app/middleware/rate_limiter.py`
 
 Configured default: `20 requests / 60 seconds / IP`.
+Nginx replaces client-supplied `X-Forwarded-For` with `$remote_addr`; the application uses the final forwarded value. If Redis is unavailable, the HTTP rate limiter logs the outage and fails open.
 
 ### 2.C Asynchronous WebSockets & Pub/Sub Pipeline
 
 #### 2.C.1 Click Event Data Flow
 1. Redirect endpoint calls `enqueue_click_event(...)`.
-2. Function enqueues event payload into Redis Stream `analytics:clicks` with `XADD`.
+2. Function enqueues event payload into Redis Stream `analytics:clicks` with `XADD`, approximately trimming it to `REDIS_CLICK_STREAM_MAXLEN` entries.
 3. Worker loop reads events via `XREADGROUP` and:
 - Inserts row into `click_analytics` using the Stream ID as an idempotency key.
 - Increments `urls.click_count` in the same PostgreSQL transaction, only when the analytics insert was new.
@@ -181,7 +182,8 @@ Hardening recommendations:
 ### 4.1 Failure Modes
 - Redis outage:
 - Redirect can fall back to PostgreSQL reads.
-- Rate limiter should fail closed or fail open based on policy (currently fail-open can be added).
+- Rate limiter fails open and logs the Redis error.
+- Redirects continue if click-event enqueueing fails; the lost analytics event is logged.
 - WebSocket real-time stream pauses until Redis returns.
 
 - PostgreSQL outage:
@@ -203,6 +205,7 @@ Hardening recommendations:
 - `WS /ws/analytics/{user_id}?token=...` -> real-time click events for authenticated user links.
 
 ## 6. Security Notes
+- The demo token endpoint ignores passwords, accepts a numeric user ID, and is disabled unless `ENVIRONMENT=development`; replace it with real authentication before deployment.
 - Validate and normalize destination URLs.
 - Add domain allow/deny lists to prevent malicious redirect abuse.
 - Apply TLS in transit for API, PostgreSQL, and Redis.

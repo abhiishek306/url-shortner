@@ -1,6 +1,9 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,9 +14,10 @@ from app.db.models import URL, User
 from app.db.session import get_db
 from app.schemas.url import CreateShortURLRequest, RedirectCachePayload, ShortURLResponse
 from app.services.analytics_service import enqueue_click_event
-from app.services.url_service import create_short_url, get_redirect_payload
+from app.services.url_service import create_short_url, get_redirect_payload, mark_url_deleted
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 api_router = APIRouter(prefix="/api/v1", tags=["urls"])
 public_router = APIRouter(tags=["redirect"])
 
@@ -54,7 +58,7 @@ async def delete_url(
 
     await db.delete(url)
     await db.commit()
-    await request.app.state.redis.delete(f"url:{url.short_id}")
+    await mark_url_deleted(request.app.state.redis, url.short_id)
     return None
 
 
@@ -90,9 +94,15 @@ async def create_url(
     )
 
 
-@api_router.post("/auth/token")
+@api_router.post(
+    "/auth/token",
+    description="Development-only demo stub. The password is ignored; use a real identity provider in production.",
+)
 async def issue_token(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
-    # Replace this with real credential validation and identity provider integration.
+    if settings.environment.lower() != "development":
+        raise HTTPException(status_code=404, detail="Demo authentication is disabled")
+
+    # This bootstrap stub intentionally does not authenticate the supplied password.
     try:
         user_id = int(form_data.username)
     except ValueError as exc:
@@ -113,13 +123,16 @@ async def redirect_short_url(short_id: str, request: Request, db: AsyncSession =
     if not cache_payload:
         raise HTTPException(status_code=404, detail="Short URL not found")
 
-    await enqueue_click_event(
-        short_id=short_id,
-        url_id=cache_payload.url_id,
-        user_id=cache_payload.user_id,
-        request=request,
-        redis_client=request.app.state.redis,
-    )
+    try:
+        await enqueue_click_event(
+            short_id=short_id,
+            url_id=cache_payload.url_id,
+            user_id=cache_payload.user_id,
+            request=request,
+            redis_client=request.app.state.redis,
+        )
+    except RedisError:
+        logger.warning("Unable to enqueue click analytics for %s; redirecting anyway", short_id, exc_info=True)
     return RedirectResponse(
         url=cache_payload.original_url,
         status_code=302,

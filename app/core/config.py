@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     short_domain: str = "http://localhost:8000"
 
     cache_ttl_seconds: int = 3600
+    cache_negative_ttl_seconds: int = 30
     cache_lock_ttl_seconds: int = 5
     db_pool_size: int = 5
     db_max_overflow: int = 5
@@ -22,6 +23,7 @@ class Settings(BaseSettings):
     redis_click_dead_letter_stream: str = "analytics:clicks:dead"
     redis_click_max_attempts: int = 5
     redis_click_claim_idle_ms: int = 30000
+    redis_click_stream_maxlen: int = 1_000_000
 
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"

@@ -354,29 +354,44 @@ async def index_page() -> HTMLResponse:
                 let latestShortUrl = '';
 
                 function renderLinksTable(links) {
-                    linksTableBody.innerHTML = '';
+                    linksTableBody.replaceChildren();
                     if (!links.length) {
-                        linksTableBody.innerHTML = '<tr><td colspan="4" style="color: var(--muted);">No links yet.</td></tr>';
+                        const row = document.createElement('tr');
+                        const cell = document.createElement('td');
+                        cell.colSpan = 4;
+                        cell.style.color = 'var(--muted)';
+                        cell.textContent = 'No links yet.';
+                        row.appendChild(cell);
+                        linksTableBody.appendChild(row);
                         return;
                     }
 
                     for (const link of links) {
                         const row = document.createElement('tr');
-                        row.innerHTML = `
-                            <td><a href="${link.short_url}" target="_blank" rel="noreferrer">${link.short_url}</a></td>
-                            <td>${link.original_url}</td>
-                            <td>${link.click_count || 0}</td>
-                            <td><button class="delete-btn" type="button" data-id="${link.id}">Delete</button></td>
-                        `;
-                        linksTableBody.appendChild(row);
-                    }
+                        const shortUrlCell = document.createElement('td');
+                        const shortUrlLink = document.createElement('a');
+                        shortUrlLink.href = link.short_url;
+                        shortUrlLink.target = '_blank';
+                        shortUrlLink.rel = 'noreferrer';
+                        shortUrlLink.textContent = link.short_url;
+                        shortUrlCell.appendChild(shortUrlLink);
 
-                    linksTableBody.querySelectorAll('.delete-btn').forEach((button) => {
-                        button.addEventListener('click', async () => {
-                            const urlId = button.dataset.id;
+                        const originalUrlCell = document.createElement('td');
+                        originalUrlCell.textContent = link.original_url;
+
+                        const clickCountCell = document.createElement('td');
+                        clickCountCell.textContent = String(link.click_count || 0);
+
+                        const deleteCell = document.createElement('td');
+                        const deleteButton = document.createElement('button');
+                        deleteButton.className = 'delete-btn';
+                        deleteButton.type = 'button';
+                        deleteButton.dataset.id = String(link.id);
+                        deleteButton.textContent = 'Delete';
+                        deleteButton.addEventListener('click', async () => {
                             try {
                                 const token = await getToken();
-                                const response = await fetch(`/api/v1/urls/${urlId}`, {
+                                const response = await fetch(`/api/v1/urls/${link.id}`, {
                                     method: 'DELETE',
                                     headers: { 'Authorization': `Bearer ${token}` }
                                 });
@@ -389,7 +404,10 @@ async def index_page() -> HTMLResponse:
                                 statusEl.textContent = 'Delete failed.';
                             }
                         });
-                    });
+                        deleteCell.appendChild(deleteButton);
+                        row.append(shortUrlCell, originalUrlCell, clickCountCell, deleteCell);
+                        linksTableBody.appendChild(row);
+                    }
                 }
 
                 async function refreshLinksTable() {
@@ -413,12 +431,15 @@ async def index_page() -> HTMLResponse:
                     const item = document.createElement('li');
                     item.className = 'analytics-item';
                     const timestamp = new Date(event.clicked_at).toLocaleString();
-                    item.innerHTML = `
-                        <strong>${event.short_id}</strong>
-                        <div>Browser: ${event.browser}</div>
-                        <div>IP: ${event.ip_address}</div>
-                        <small>${timestamp}</small>
-                    `;
+                    const shortId = document.createElement('strong');
+                    shortId.textContent = event.short_id;
+                    const browser = document.createElement('div');
+                    browser.textContent = `Browser: ${event.browser}`;
+                    const ipAddress = document.createElement('div');
+                    ipAddress.textContent = `IP: ${event.ip_address}`;
+                    const time = document.createElement('small');
+                    time.textContent = timestamp;
+                    item.append(shortId, browser, ipAddress, time);
                     analyticsList.prepend(item);
 
                     if (event.short_id) {

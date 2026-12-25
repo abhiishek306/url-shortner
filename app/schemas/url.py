@@ -1,11 +1,11 @@
 from datetime import datetime
 
-from pydantic import AnyHttpUrl, BaseModel
+from pydantic import AwareDatetime, AnyHttpUrl, BaseModel
 
 
 class CreateShortURLRequest(BaseModel):
     original_url: AnyHttpUrl
-    expires_at: datetime | None = None
+    expires_at: AwareDatetime | None = None
 
 
 class ShortURLResponse(BaseModel):
@@ -22,4 +22,4 @@ class RedirectCachePayload(BaseModel):
     url_id: int
     user_id: int
     original_url: str
-    expires_at: datetime | None = None
+    expires_at: AwareDatetime | None = None

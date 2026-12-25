@@ -1,6 +1,14 @@
+import logging
+
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.core.client_ip import get_client_ip
+
+
+logger = logging.getLogger(__name__)
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -8,11 +16,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path.startswith("/ws") or request.url.path == "/health":
             return await call_next(request)
 
-        forwarded = request.headers.get("x-forwarded-for")
-        client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
-
         limiter = request.app.state.rate_limiter
-        allowed, remaining, retry_after = await limiter.is_allowed(client_ip)
+        try:
+            allowed, remaining, retry_after = await limiter.is_allowed(get_client_ip(request))
+        except RedisError:
+            logger.warning("Redis rate limiter unavailable; allowing request", exc_info=True)
+            return await call_next(request)
 
         if not allowed:
             return JSONResponse(

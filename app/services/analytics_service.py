@@ -9,6 +9,7 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from user_agents import parse
 
+from app.core.client_ip import get_client_ip
 from app.core.config import get_settings
 from app.db.models import ClickAnalytics, URL
 from app.db.session import AsyncSessionLocal
@@ -33,14 +34,11 @@ async def enqueue_click_event(
     request: Request,
     redis_client: Redis,
 ) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    ip_address = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
-
     event = ClickEvent(
         url_id=url_id,
         short_id=short_id,
         user_id=user_id,
-        ip_address=ip_address,
+        ip_address=get_client_ip(request),
         browser=_extract_browser(request.headers.get("user-agent")),
         referrer=request.headers.get("referer"),
         clicked_at=datetime.now(timezone.utc),
@@ -50,6 +48,8 @@ async def enqueue_click_event(
         {
             "payload": event.model_dump_json(),
         },
+        maxlen=settings.redis_click_stream_maxlen,
+        approximate=True,
     )
 
 

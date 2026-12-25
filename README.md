@@ -70,12 +70,13 @@ Optional PowerShell helper (does preflight checks + startup):
 ```
 
 ## Example Usage
-Issue bearer token for user `1`:
+Development-only demo: issue a bearer token for user `1`:
 ```bash
 curl -X POST "http://localhost:8000/api/v1/auth/token" \
   -H "Content-Type: application/x-www-form-urlencoded" \
   -d "username=1&password=dummy"
 ```
+This demo endpoint ignores the password and allows selecting a numeric user ID. It is disabled unless `ENVIRONMENT=development`; do not enable it in a public deployment. Configure `ENVIRONMENT=production` and use a real identity provider for production authentication.
 
 Create short URL:
 ```bash
@@ -101,9 +102,10 @@ Default limit is `20 requests/minute/IP`, configurable via:
 - `RATE_LIMIT_WINDOW_SECONDS`
 
 ## Reliability and Scaling
-- On a cache miss, a short-lived Redis lock ensures only one request populates the key; waiters recheck Redis before querying PostgreSQL.
+- On a cache miss, a short-lived Redis lock ensures only one request populates the key; waiters recheck Redis before querying PostgreSQL. Unknown IDs are negatively cached briefly, and deletion tombstones prevent an in-flight miss from repopulating a deleted URL.
 - Short IDs encode the database-generated URL ID and are protected by a PostgreSQL unique index. A unique temporary value is used only while the insert allocates its sequence ID.
-- The analytics worker reclaims idle pending Stream entries with `XAUTOCLAIM`, writes each Stream ID at most once to PostgreSQL, and acknowledges only after processing. Failed entries are retried up to `REDIS_CLICK_MAX_ATTEMPTS`, then written to `analytics:clicks:dead`.
+- The analytics worker reclaims idle pending Stream entries with `XAUTOCLAIM`, writes each Stream ID at most once to PostgreSQL, and acknowledges only after processing. Failed entries are retried up to `REDIS_CLICK_MAX_ATTEMPTS`, then written to `analytics:clicks:dead`. The click stream is approximately trimmed to `REDIS_CLICK_STREAM_MAXLEN` entries.
+- Rate limiting fails open with a warning when Redis is unavailable. Nginx overwrites incoming `X-Forwarded-For` with the connecting client address before forwarding requests.
 - The API is stateless and runs behind Nginx. Use `docker compose up -d --scale api=N` for more replicas. Tune `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` with the PostgreSQL connection limit in mind; they apply per API worker process.
 
 ## Automated Reliability Tests
@@ -172,7 +174,7 @@ http://localhost:8000
 - use a proper identity provider instead of the demo token endpoint for production authentication
 
 ## Notes
-- Token endpoint is a bootstrap demo and should be replaced with your identity provider.
+- `POST /api/v1/auth/token` is a development-only demo stub: its password is ignored, and it allows choosing a numeric user ID. It is disabled outside `ENVIRONMENT=development`; use an identity provider for production.
 - Analytics writes are consumed from a Redis stream by a dedicated worker process and then broadcast over Pub/Sub.
 - API and analytics worker use the same Docker image but run as separate services for independent scaling.
 - Migrator runs `alembic upgrade head` and API/worker start only after migrations complete successfully.

@@ -16,6 +16,9 @@ from app.schemas.url import RedirectCachePayload
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
+_NOT_FOUND_CACHE_VALUE = "__not_found__"
+_DELETED_CACHE_VALUE = "__deleted__"
+
 
 async def create_short_url(
     db: AsyncSession,
@@ -53,6 +56,13 @@ end
 return 0
 """
 
+_DELETE_CACHE_ENTRY_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
 
 async def _renew_cache_lock(redis_client: Redis, lock_key: str, lock_token: str) -> None:
     while True:
@@ -72,32 +82,58 @@ async def _renew_cache_lock(redis_client: Redis, lock_key: str, lock_token: str)
             return
 
 
-async def _cached_payload(redis_client: Redis, key: str) -> RedirectCachePayload | None:
+async def _cached_payload(
+    redis_client: Redis,
+    key: str,
+) -> tuple[RedirectCachePayload | None, bool]:
     try:
         cached = await redis_client.get(key)
     except RedisError:
         logger.warning("Redis cache read failed for %s; falling back to PostgreSQL", key, exc_info=True)
-        return None
+        return None, False
 
     if not cached:
-        return None
+        return None, False
+    if cached in {_NOT_FOUND_CACHE_VALUE, _DELETED_CACHE_VALUE}:
+        return None, True
     try:
         payload = RedirectCachePayload.model_validate_json(cached)
     except ValueError:
         logger.warning("Invalid redirect cache payload for %s; ignoring it", key)
-        try:
-            await redis_client.delete(key)
-        except RedisError:
-            logger.warning("Unable to remove invalid redirect cache entry %s", key, exc_info=True)
-        return None
+        await _delete_cached_entry(redis_client, key, cached)
+        return None, False
 
     if payload.expires_at and payload.expires_at <= datetime.now(timezone.utc):
-        try:
-            await redis_client.delete(key)
-        except RedisError:
-            logger.warning("Unable to remove expired redirect cache entry %s", key, exc_info=True)
-        return None
-    return payload
+        await _delete_cached_entry(redis_client, key, cached)
+        return None, False
+    return payload, True
+
+
+async def _delete_cached_entry(redis_client: Redis, key: str, cached: str) -> None:
+    try:
+        await redis_client.eval(_DELETE_CACHE_ENTRY_SCRIPT, 1, key, cached)
+    except RedisError:
+        logger.warning("Unable to remove stale redirect cache entry %s", key, exc_info=True)
+
+
+async def _cache_not_found(redis_client: Redis, key: str) -> None:
+    try:
+        await redis_client.set(
+            key,
+            _NOT_FOUND_CACHE_VALUE,
+            ex=settings.cache_negative_ttl_seconds,
+            nx=True,
+        )
+    except RedisError:
+        logger.warning("Redis negative-cache write failed for %s", key, exc_info=True)
+
+
+async def mark_url_deleted(redis_client: Redis, short_id: str) -> None:
+    key = f"url:{short_id}"
+    try:
+        await redis_client.setex(key, settings.cache_ttl_seconds, _DELETED_CACHE_VALUE)
+    except RedisError:
+        logger.warning("Unable to tombstone deleted URL cache entry %s", key, exc_info=True)
 
 
 async def get_redirect_payload(
@@ -106,8 +142,8 @@ async def get_redirect_payload(
     short_id: str,
 ) -> tuple[RedirectCachePayload | None, bool]:
     cache_key = f"url:{short_id}"
-    payload = await _cached_payload(redis_client, cache_key)
-    if payload:
+    payload, cached = await _cached_payload(redis_client, cache_key)
+    if cached:
         return payload, True
 
     lock_key = f"url-lock:{short_id}"
@@ -134,18 +170,19 @@ async def get_redirect_payload(
                 renewal_task = asyncio.create_task(
                     _renew_cache_lock(redis_client, lock_key, lock_token)
                 )
-                payload = await _cached_payload(redis_client, cache_key)
-                if payload:
+                payload, cached = await _cached_payload(redis_client, cache_key)
+                if cached:
                     return payload, True
                 break
 
-            payload = await _cached_payload(redis_client, cache_key)
-            if payload:
+            payload, cached = await _cached_payload(redis_client, cache_key)
+            if cached:
                 return payload, True
             await asyncio.sleep(0.05)
 
         url = await get_url_by_short_id(db, short_id)
         if not url:
+            await _cache_not_found(redis_client, cache_key)
             return None, False
 
         payload = RedirectCachePayload(
@@ -155,10 +192,11 @@ async def get_redirect_payload(
             expires_at=url.expires_at,
         )
         try:
-            await redis_client.setex(
+            await redis_client.set(
                 cache_key,
-                settings.cache_ttl_seconds,
                 payload.model_dump_json(),
+                ex=settings.cache_ttl_seconds,
+                nx=True,
             )
         except RedisError:
             logger.warning("Redis cache write failed for %s", cache_key, exc_info=True)

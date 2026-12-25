@@ -39,7 +39,10 @@ class URL(Base):
 
     user: Mapped[User] = relationship(back_populates="urls", lazy="joined")
     clicks: Mapped[list["ClickAnalytics"]] = relationship(
-        back_populates="url", lazy="selectin", cascade="all, delete-orphan"
+        back_populates="url",
+        lazy="raise",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
 
