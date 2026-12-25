@@ -85,8 +85,11 @@ curl -X POST "http://localhost:8000/api/v1/urls" \
 ```
 
 Open WebSocket stream:
-```bash
-ws://localhost:8000/ws/analytics/<user_id>?token=<access_token>
+```javascript
+const socket = new WebSocket(
+  'ws://localhost:8000/ws/analytics/<user_id>',
+  ['bearer', '<access_token>'],
+);
 ```
 
 Visit returned short URL:
@@ -153,7 +156,7 @@ For an unrestricted run, configure `RATE_LIMIT_REQUESTS` above the combined meas
   Redirects to the original URL and triggers click analytics asynchronously.
 - `GET /health`  
   Returns API health status.
-- `WS /ws/analytics/{user_id}?token=...`  
+- `WS /ws/analytics/{user_id}`
   Streams real-time click events for the authenticated user.
 
 ## Deployment Notes

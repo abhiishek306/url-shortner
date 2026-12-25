@@ -477,8 +477,8 @@ async def index_page() -> HTMLResponse:
                     const generation = ++analyticsSocketGeneration;
 
                     const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-                    const wsUrl = `${wsScheme}://${window.location.host}/ws/analytics/${currentUserId}?token=${encodeURIComponent(token)}`;
-                    analyticsSocket = new WebSocket(wsUrl);
+                    const wsUrl = `${wsScheme}://${window.location.host}/ws/analytics/${currentUserId}`;
+                    analyticsSocket = new WebSocket(wsUrl, ['bearer', token]);
 
                     analyticsSocket.onopen = () => {
                         statusEl.textContent = 'Listening for click events...';

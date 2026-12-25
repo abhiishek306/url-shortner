@@ -8,15 +8,24 @@ from app.core.security import TokenPayloadError, get_user_id_from_token
 
 settings = get_settings()
 router = APIRouter()
+AUTH_SUBPROTOCOL = "bearer"
 
 
 @router.websocket("/ws/analytics/{user_id}")
 async def analytics_ws(websocket: WebSocket, user_id: int):
-    token = websocket.query_params.get("token")
-    if not token:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Missing token")
+    subprotocols = websocket.scope.get("subprotocols", [])
+    if (
+        len(subprotocols) != 2
+        or subprotocols[0] != AUTH_SUBPROTOCOL
+        or not subprotocols[1]
+    ):
+        await websocket.close(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Missing bearer token",
+        )
         return
 
+    token = subprotocols[1]
     try:
         authenticated_user_id = get_user_id_from_token(token)
     except TokenPayloadError:
@@ -27,7 +36,7 @@ async def analytics_ws(websocket: WebSocket, user_id: int):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Forbidden channel access")
         return
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=AUTH_SUBPROTOCOL)
 
     channel = f"{settings.redis_pubsub_prefix}{user_id}"
     pubsub = websocket.app.state.redis.pubsub()
